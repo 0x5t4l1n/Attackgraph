@@ -1,0 +1,23 @@
+services:
+  attackgraph:
+    image: ghcr.io/0x5t4l1n/attackgraph:latest
+    platform: linux/amd64
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      ATTACKGRAPH_AI_API_BASE: ${ATTACKGRAPH_AI_API_BASE:-http://localhost:11434/v1}
+      ATTACKGRAPH_AI_MODEL: ${ATTACKGRAPH_AI_MODEL:-gpt-4o-mini}
+    volumes:
+      - attackgraph-data:/data
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 25s
+    restart: unless-stopped
+
+volumes:
+  attackgraph-data:

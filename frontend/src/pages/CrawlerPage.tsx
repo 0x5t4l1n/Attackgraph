@@ -20,6 +20,7 @@ export default function CrawlerPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [browserMode, setBrowserMode] = useState(false);
 
   // Form state
   const [maxDepth, setMaxDepth] = useState(3);
@@ -48,6 +49,10 @@ export default function CrawlerPage() {
     loadSessions();
   }, [loadSessions]);
 
+  useEffect(() => {
+    api.health().then(({ mode }) => setBrowserMode(mode === 'browser')).catch(() => {});
+  }, []);
+
   // Auto-poll running sessions every 3 seconds
   useEffect(() => {
     const hasRunning = sessions.some((s) => s.status === 'running' || s.status === 'pending');
@@ -61,7 +66,7 @@ export default function CrawlerPage() {
 
   const handleStart = (e: FormEvent) => {
     e.preventDefault();
-    if (!projectId) return;
+    if (!projectId || browserMode) return;
     setSubmitting(true);
     api
       .startCrawl(projectId, {
@@ -111,7 +116,14 @@ export default function CrawlerPage() {
 
       <div className="grid grid-2">
         {/* Config Form */}
-        <form onSubmit={handleStart} className="card">
+        {browserMode && (
+          <div className="card">
+            <div className="card-body">
+              Active crawling is available in the desktop app. Import Burp or OpenAPI files to add evidence here.
+            </div>
+          </div>
+        )}
+        <form onSubmit={handleStart} className="card" style={browserMode ? { display: 'none' } : undefined}>
           <div className="card-header">
             <span className="card-header-title">Crawl Configuration</span>
           </div>

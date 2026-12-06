@@ -13,10 +13,10 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, Backgroun
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, HTMLResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.config import settings
+from backend.config import BROWSER_MODE, settings
 from backend.storage.database import get_db, engine, async_session_factory
 from backend.storage.init_db import init_database
 from backend.storage.models import (
@@ -40,8 +40,10 @@ from backend.storage.models import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_database()
-    yield
-    await engine.dispose()
+    try:
+        yield
+    finally:
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -49,15 +51,17 @@ app = FastAPI(
     description="Intelligent Web Application Attack-Path Mapping Platform",
     version="0.1.0",
     lifespan=lifespan,
+    openapi_url=None if BROWSER_MODE else "/openapi.json",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.server.cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if not BROWSER_MODE:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.server.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +310,7 @@ async def _run_crawl(session_id: str, project_id: str, config: dict):
 
 async def _run_burp_import(import_id: str, project_id: str, content: bytes):
     from backend.burp_import.parser import BurpParser
+    from backend.burp_import.redaction import redact_body, redact_headers
 
     async with async_session_factory() as db:
         imp = await db.get(ImportSession, import_id)
@@ -350,6 +355,18 @@ async def _run_burp_import(import_id: str, project_id: str, content: bytes):
                 )
                 db.add(endpoint)
 
+            request_headers = req.headers if req else None
+            request_body = req.body if req else None
+            response_headers = resp.headers if resp else None
+            response_body = resp.body if resp else None
+            cookies = req.cookies if req else None
+            if BROWSER_MODE:
+                request_headers = redact_headers(request_headers or {})
+                response_headers = redact_headers(response_headers or {})
+                request_body = redact_body(request_body, req.content_type if req else None)
+                response_body = redact_body(response_body, resp.content_type if resp else None)
+                cookies = {name: "[REDACTED]" for name in cookies or {}}
+
             obs = Observation(
                 project_id=project_id,
                 endpoint_id=endpoint.id if endpoint else None,
@@ -357,13 +374,14 @@ async def _run_burp_import(import_id: str, project_id: str, content: bytes):
                 source_id=import_id,
                 request_method=item.method,
                 request_url=item.url,
-                request_headers=req.headers if req else None,
-                request_body=req.body if req else None,
+                request_headers=request_headers,
+                request_body=request_body,
                 response_status=resp.status_code if resp else item.status_code,
-                response_headers=resp.headers if resp else None,
-                response_body=resp.body if resp else None,
+                response_headers=response_headers,
+                response_body=response_body,
                 content_type=resp.content_type if resp else item.mime_type,
-                cookies=req.cookies if req else None,
+                cookies=cookies,
+                redacted=BROWSER_MODE,
             )
             db.add(obs)
             imported += 1
@@ -541,6 +559,12 @@ def _build_graph_from_db(project_id: str, endpoints: list[Endpoint], observation
 # PROJECTS
 # ---------------------------------------------------------------------------
 
+@app.get("/api/health")
+async def health(db: AsyncSession = Depends(get_db)):
+    await db.execute(text("SELECT 1"))
+    return {"status": "ok", "mode": "browser" if BROWSER_MODE else "desktop"}
+
+
 @app.post("/api/projects", response_model=ProjectResponse)
 async def create_project(data: ProjectCreate, db: AsyncSession = Depends(get_db)):
     hosts = data.allowed_hosts
@@ -590,6 +614,8 @@ async def start_crawl(
     config: CrawlConfigRequest,
     db: AsyncSession = Depends(get_db),
 ):
+    if BROWSER_MODE:
+        raise HTTPException(status_code=403, detail="Active crawling is available in the desktop app.")
     await _get_project(project_id, db)
     session = CrawlSession(
         project_id=project_id,
@@ -659,14 +685,27 @@ async def cancel_crawl(project_id: str, session_id: str):
 # IMPORTS
 # ---------------------------------------------------------------------------
 
+async def _read_import(file: UploadFile) -> bytes:
+    if not BROWSER_MODE:
+        return await file.read()
+    limit = 16 * 1024 * 1024
+    if file.size is not None and file.size > limit:
+        raise HTTPException(status_code=413, detail="Import exceeds 16 MiB")
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(status_code=413, detail="Import exceeds 16 MiB")
+    return content
+
+
 @app.post("/api/projects/{project_id}/import/burp")
 async def import_burp(
     project_id: str,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ):
     await _get_project(project_id, db)
-    content = await file.read()
+    content = await _read_import(file)
     imp = ImportSession(
         project_id=project_id,
         source_type="burp",
@@ -677,18 +716,20 @@ async def import_burp(
     await db.flush()
     await db.refresh(imp)
     iid = imp.id
-    asyncio.create_task(_run_burp_import(iid, project_id, content))
+    await db.commit()
+    background_tasks.add_task(_run_burp_import, iid, project_id, content)
     return {"import_id": iid, "status": "pending"}
 
 
 @app.post("/api/projects/{project_id}/import/openapi")
 async def import_openapi(
     project_id: str,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ):
     await _get_project(project_id, db)
-    raw = await file.read()
+    raw = await _read_import(file)
     content = raw.decode("utf-8", errors="replace")
     imp = ImportSession(
         project_id=project_id,
@@ -700,7 +741,8 @@ async def import_openapi(
     await db.flush()
     await db.refresh(imp)
     iid = imp.id
-    asyncio.create_task(_run_openapi_import(iid, project_id, content))
+    await db.commit()
+    background_tasks.add_task(_run_openapi_import, iid, project_id, content)
     return {"import_id": iid, "status": "pending"}
 
 
@@ -1373,6 +1415,8 @@ async def update_ai_config(update: AIConfigUpdate):
 
 @app.post("/api/projects/{project_id}/ai/summarize")
 async def ai_summarize(project_id: str, db: AsyncSession = Depends(get_db)):
+    if BROWSER_MODE and not settings.ai.enabled:
+        raise HTTPException(status_code=403, detail="Enable the AI provider before requesting a summary.")
     await _get_project(project_id, db)
 
     ep_result = await db.execute(select(Endpoint).where(Endpoint.project_id == project_id))

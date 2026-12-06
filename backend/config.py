@@ -5,6 +5,10 @@ import os
 import pathlib
 from pydantic import BaseModel
 
+BROWSER_MODE = os.environ.get("ATTACKGRAPH_MODE") == "browser"
+if BROWSER_MODE:
+    os.umask(0o077)
+
 # User data directory — uses XDG_DATA_HOME or ~/.local/share/attackgraph
 _DATA_DIR = pathlib.Path(
     os.environ.get("ATTACKGRAPH_DATA_DIR")
@@ -63,24 +67,38 @@ class Settings(BaseModel):
 
 
 settings = Settings()
+if BROWSER_MODE:
+    settings.database_url = f"sqlite+aiosqlite:///{_DATA_DIR / 'attackgraph.db'}"
+    settings.ai.api_base = os.environ.get("ATTACKGRAPH_AI_API_BASE") or settings.ai.api_base
+    settings.ai.model = os.environ.get("ATTACKGRAPH_AI_MODEL") or settings.ai.model
 
 
 def load_persisted_ai_config() -> None:
-    # Try XDG data dir first, fall back to legacy cwd file
-    for cfg_path in [_CONFIG_FILE, _LEGACY_CONFIG]:
+    paths = [_CONFIG_FILE] if BROWSER_MODE else [_CONFIG_FILE, _LEGACY_CONFIG]
+    for cfg_path in paths:
         if cfg_path.exists():
             try:
                 data = json.loads(cfg_path.read_text())
-                for k, v in data.items():
-                    if hasattr(settings.ai, k):
-                        setattr(settings.ai, k, v)
+                settings.ai = AIConfig.model_validate(data)
                 return
             except Exception:
                 pass
 
 
 def save_ai_config() -> None:
-    _CONFIG_FILE.write_text(json.dumps(settings.ai.model_dump(), indent=2))
+    if BROWSER_MODE:
+        from tempfile import NamedTemporaryFile
+
+        with NamedTemporaryFile(mode="w", dir=_DATA_DIR, delete=False) as temporary:
+            path = pathlib.Path(temporary.name)
+            try:
+                temporary.write(settings.ai.model_dump_json(indent=2))
+                temporary.flush()
+                path.replace(_CONFIG_FILE)
+            finally:
+                path.unlink(missing_ok=True)
+    else:
+        _CONFIG_FILE.write_text(json.dumps(settings.ai.model_dump(), indent=2))
 
 
 load_persisted_ai_config()

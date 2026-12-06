@@ -10,7 +10,9 @@
 
 A graph-first application security testing platform — crawl targets, import traffic, build an application graph, generate evidence-backed attack paths, and export professional security reports.
 
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white)](https://python.org)
+[![CI](https://github.com/0x5t4l1n/Attackgraph/actions/workflows/ci.yml/badge.svg)](https://github.com/0x5t4l1n/Attackgraph/actions/workflows/ci.yml)
+[![GitHub Container Registry](https://img.shields.io/badge/GHCR-attackgraph-blue)](https://github.com/0x5t4l1n/Attackgraph/pkgs/container/attackgraph)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab?logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.143-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black)](https://react.dev)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white)](https://tauri.app)
@@ -343,6 +345,31 @@ The application provides:
 
 ---
 
+## Docker browser edition
+
+The browser image is published for `linux/amd64` after CI passes on `main`. For the current release and commit tags, see [GitHub Packages](https://github.com/0x5t4l1n/Attackgraph/pkgs/container/attackgraph).
+
+```sh
+docker run --rm -p 127.0.0.1:8000:8000 -v attackgraph-data:/data ghcr.io/0x5t4l1n/attackgraph:latest
+```
+
+Open <http://localhost:8000>. For persistent operation from a checkout, use `docker compose up -d`. Compose uses a read-only root filesystem, drops all capabilities, sets no-new-privileges, and inherits the image health check. Run `docker compose down` to stop it while retaining the volume. `docker compose down -v` deletes that data.
+
+- **Storage.** The named volume holds the SQLite database and optional AI settings at `/data`. Projects, evidence, graph and finding state survive container replacement. Reports are rendered on demand from that state and can be downloaded. To use a different container data directory, set `ATTACKGRAPH_DATA_DIR` and mount the volume at the same path. Bind mounts need to be writable by UID/GID 10001. Back up the volume while the application is stopped.
+- **Import and analysis.** The browser accepts Burp XML and OpenAPI files up to 16 MiB each. It supports evidence review, graph visualization, local analysis, and report downloads. Active crawling remains available in the desktop app. The browser stores assessment data locally and masks recognized sensitive Burp headers, cookies, and JSON or form fields. Review exports before sharing because arbitrary bodies, URLs, and filenames may contain sensitive data.
+- **Optional AI.** Open the AI settings, enter the provider URL, model, and key if needed, and explicitly enable the provider. A summary sends project-derived data only when requested. Compose accepts `ATTACKGRAPH_AI_API_BASE` and `ATTACKGRAPH_AI_MODEL` as defaults. Provider settings saved in the UI take precedence and persist in the local volume, including the API key. Protect access to that volume. A provider at `localhost` must be reachable inside the container. A host-side provider requires an explicitly configured route from the container.
+- **Local trust boundary.** Keep port 8000 bound to loopback. The browser checks the Host and Origin headers and requires a custom header for writes. This is a single-user application. A remote or multi-user deployment requires authentication, authorization, and network and storage isolation. Keep the host root, administration interfaces, and Docker socket outside the container.
+- **Troubleshooting.** If startup fails, check `docker compose logs attackgraph` and verify that port 8000 is free and the volume is writable. Use `localhost:8000` or `127.0.0.1:8000`; the service rejects other Host headers. If GHCR requires sign-in, check package visibility and repository access in GitHub Packages.
+
+To build from this checkout:
+
+```sh
+docker build --platform linux/amd64 -t attackgraph:local .
+docker run --rm -p 127.0.0.1:8000:8000 -v attackgraph-data:/data attackgraph:local
+```
+
+The image includes the AGPL-3.0 license. Corresponding source is available in this repository at the commit identified by the image’s `org.opencontainers.image.revision` label. CI attaches an SBOM and build provenance to the validated image. The publish job uses the built-in GitHub token and requires backend tests, frontend checks, a browser smoke test, dependency audits, and Trivy.
+
 ## Installation
 
 ### Arch Linux — AUR (Recommended)
@@ -387,8 +414,8 @@ attackgraph
 
 | Requirement | Version | Check |
 |-------------|---------|-------|
-| Python | 3.11+ | `python3 --version` |
-| Node.js | 18+ | `node --version` |
+| Python | 3.12+ | `python3 --version` |
+| Node.js | 20.19+ within Node 20, or 22.12+ (CI uses 24) | `node --version` |
 | Rust | 1.75+ | `rustc --version` |
 | webkit2gtk-4.1 | — | `pkg-config --exists webkit2gtk-4.1` |
 
@@ -412,7 +439,7 @@ cd Attackgraph
 # Python backend
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e "backend[dev]"
+pip install -r backend/requirements.txt
 
 # Frontend
 cd frontend

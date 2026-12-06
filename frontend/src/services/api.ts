@@ -169,19 +169,26 @@ export interface TestPlan {
 const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const BASE = isTauriEnv ? 'http://127.0.0.1:8000/api' : '/api';
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...options?.headers },
-    ...options,
-  });
+async function apiResponse(path: string, options?: RequestInit): Promise<Response> {
+  const headers = new Headers(options?.headers);
+  if (typeof options?.body === 'string') headers.set('Content-Type', 'application/json');
+  if (!isTauriEnv && options?.method && options.method !== 'GET') {
+    headers.set('X-AttackGraph-Local', '1');
+  }
+  const res = await fetch(`${BASE}${path}`, { ...options, headers });
   if (!res.ok) {
     const error = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(error.detail || res.statusText);
   }
-  return res.json();
+  return res;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await apiResponse(path, options)).json();
 }
 
 export const api = {
+  health: () => request<{ status: string; mode: 'browser' | 'desktop' }>('/health'),
   listProjects: () => request<Project[]>('/projects'),
   getProject: (id: string) => request<Project>(`/projects/${id}`),
   createProject: (data: ProjectCreate) =>
@@ -206,20 +213,18 @@ export const api = {
   importBurp: async (projectId: string, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    const res = await fetch(`${BASE}/projects/${projectId}/import/burp`, {
+    return request<{ import_id: string; status: string }>(`/projects/${projectId}/import/burp`, {
       method: 'POST',
       body: fd,
     });
-    return res.json() as Promise<{ import_id: string; status: string }>;
   },
   importOpenAPI: async (projectId: string, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    const res = await fetch(`${BASE}/projects/${projectId}/import/openapi`, {
+    return request<{ import_id: string; status: string }>(`/projects/${projectId}/import/openapi`, {
       method: 'POST',
       body: fd,
     });
-    return res.json() as Promise<{ import_id: string; status: string }>;
   },
   listImports: (projectId: string) =>
     request<ImportSession[]>(`/projects/${projectId}/imports`),
@@ -271,7 +276,7 @@ export const api = {
     }),
 
   getReport: async (projectId: string, format: string): Promise<string> => {
-    const res = await fetch(`${BASE}/projects/${projectId}/reports/${format}`);
+    const res = await apiResponse(`/projects/${projectId}/reports/${format}`);
     if (format === 'json') return JSON.stringify(await res.json(), null, 2);
     return res.text();
   },
