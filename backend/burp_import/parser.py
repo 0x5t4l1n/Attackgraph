@@ -70,7 +70,7 @@ class BurpParser:
 
         result = BurpImportResult()
         try:
-            root = etree.fromstring(xml_content)
+            root = etree.fromstring(xml_content, parser=etree.XMLParser(resolve_entities=False, no_network=True))
         except etree.XMLSyntaxError as exc:
             result.errors.append(f"XML parse error: {exc}")
             return result

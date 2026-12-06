@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 
-from backend.config import settings
+from backend.config import BROWSER_MODE, settings
 
 SENSITIVE_PATTERNS = re.compile(
     r"("
@@ -81,6 +81,9 @@ class AIAssistant:
                 "then rebuild the graph before requesting an AI summary."
             )
 
+        if BROWSER_MODE:
+            context = self.redact_sensitive(context)
+
         prompt = f"""You are a security researcher. Summarize this web application's attack surface based ONLY on the data below. Use Markdown. Use inline code for paths. Note what is observed vs inferred. State when authentication was not verified.
 
 Data:
@@ -107,6 +110,8 @@ Write sections: ## Entry Points, ## Security Observations, ## Potential Risks, #
             )
             return response.choices[0].message.content or "No summary generated."
         except Exception as e:
+            if BROWSER_MODE:
+                return "AI summary failed. Check the provider settings."
             return f"AI summary failed: {e!s}"
 
     async def explain_finding(self, finding: dict) -> str:
